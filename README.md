@@ -60,11 +60,11 @@ A nearly complete implementation of the Bitwarden Client API is provided, includ
 
 > [!IMPORTANT]
 > ### Breach Provider System
-> The vaultwarden fork includes an extended breach provider system. Users can configure the preferred provider via the breach_provider setting. Supported providers include HaveIBeenPwned (default), HaveIBeenPwned Unified Search, and XposedOrNot.
+> The vaultwarden fork includes an extended breach provider system. Set the preferred provider with `BREACH_PROVIDER`: `hibp` (official API, default, needs `HIBP_API_KEY`), `hibp_unifiedsearch` (no key) or `xposedornot` (no key). With `ENABLE_HIBP_FALLBACK=true` (default), if the primary provider fails or `hibp` has no API key, the other providers are tried in order and a warning entry shows which ones failed. The e-mail address is sent to each provider tried.
 > ### Image Registry
-> Container images are automatically built and pushed to the GitHub Container Registry. Images are available at ghcr.io/mrcsmcl/vaultwarden and support multiple architectures (amd64, arm64, arm/v7, arm/v6).
+> Container images are built and pushed to the GitHub Container Registry after the `Build` workflow (tests, clippy, fmt) passes on `main`. Images are available at `ghcr.io/mrcsmcl/vaultwarden` with the tags `latest` and the `git describe` version (e.g. `1.37.5-62-gabc1234`), for amd64, arm64, arm/v7 and arm/v6.
 > ### Automatic Sync
-> The fork maintains synchronization with the upstream repository via a daily automated workflow. This ensures that the latest security patches and features from the main project are integrated regularly.
+> A daily workflow merges upstream `main` into the `sync-upstream` branch and opens or updates a PR. When the merge has conflicts, nothing is pushed and the issue "Sync upstream: merge conflicts" lists the files to resolve. Add a `SYNC_TOKEN` secret (fine-grained PAT with Contents, Pull requests, Issues and Workflows read/write) so the PR runs the checks and upstream workflow changes can be pushed.
 
 <br>
 

@@ -650,8 +650,8 @@ make_config! {
         /// HIBP Api Key |> HaveIBeenPwned API Key, request it here: https://haveibeenpwned.com/API/Key
         hibp_api_key:           Pass,   true,   option;
         /// Breach provider |> The provider used for breach detection. Options: "hibp", "hibp_unifiedsearch", "xposedornot"
-        breach_provider:        String, true,   def,    "hibp".to_string();
-        /// Enable breach provider fallback |> If the primary provider fails, attempt to use the secondary automated providers.
+        breach_provider:        String, true,   def,    "hibp".to_owned();
+        /// Enable breach provider fallback |> If the primary provider fails (or "hibp" has no API key), try the other providers in order: "hibp" (only with an API key), "hibp_unifiedsearch", "xposedornot". The e-mail address is sent to each provider tried.
         enable_hibp_fallback:   bool,   true,   def,    true;
 
         /// Per-user attachment storage limit (KB) |> Max kilobytes of attachment storage allowed per user. When this limit is reached, the user will not be allowed to upload further attachments.
@@ -1332,6 +1332,16 @@ fn validate_config(cfg: &ConfigItems, on_update: bool) -> Result<(), Error> {
             Ok(_) => (),
             Err(e) => err!(format!("`HTTP_REQUEST_BLOCK_REGEX` is invalid: {e:#?}")),
         }
+    }
+
+    // Fork: check if the breach provider is valid
+    let breach_provider = cfg.breach_provider.to_lowercase();
+    if !crate::api::core::BREACH_PROVIDERS.contains(&breach_provider.as_str()) {
+        err!(format!(
+            "`BREACH_PROVIDER` `{}` is invalid, must be one of: {}",
+            cfg.breach_provider,
+            crate::api::core::BREACH_PROVIDERS.join(", ")
+        ))
     }
 
     // Check if the icon service is valid

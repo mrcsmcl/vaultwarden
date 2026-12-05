@@ -15,6 +15,7 @@ pub use accounts::purge_auth_requests;
 pub use ciphers::{CipherData, CipherSyncData, CipherSyncType, purge_trashed_ciphers};
 pub use emergency_access::{emergency_notification_reminder_job, emergency_request_timeout_job};
 pub use events::{event_cleanup_job, log_event, log_send_event, log_user_event};
+pub use hibp::BREACH_PROVIDERS;
 pub use sends::purge_sends;
 #[cfg(feature = "unsafe_test_mode")]
 pub use {ciphers::seed_cipher, sends::seed_send};
@@ -152,9 +153,9 @@ async fn put_settings_domains(
 
 #[get("/hibp/breach?<username>")]
 async fn hibp_breach(username: &str, _headers: Headers) -> JsonResult {
-    let provider = CONFIG.breach_provider().to_lowercase();
-    if provider != "hibp" {
-        return hibp::fallback_breach(username).await;
+    // Fork: breach provider chain with fallback, see `hibp.rs`
+    if hibp::use_provider_chain() {
+        return hibp::breach(username).await;
     }
 
     let username: String = url::form_urlencoded::byte_serialize(username.as_bytes()).collect();
