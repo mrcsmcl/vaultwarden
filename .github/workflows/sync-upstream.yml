@@ -1,35 +1,55 @@
 name: Sync Upstream
 
+# Merges dani-garcia/vaultwarden main into the fork through a single `sync-upstream` branch and PR.
+#
+# On a clean merge the PR is created or updated. On conflicts nothing is pushed: one issue
+# ("Sync upstream: merge conflicts") lists the conflicting files and is closed again after the next clean merge.
+#
+# Optional secret `SYNC_TOKEN`: a fine-grained PAT for this repository with Contents, Pull requests,
+# Issues and Workflows read/write. Without it the default GITHUB_TOKEN is used, which has two limits:
+# - pushes and PRs made with it do not trigger other workflows, so the "Build" checks do not run on the PR;
+# - it cannot push upstream commits that change files in .github/workflows.
+
 on:
   schedule:
     # Run every day at 00:00 UTC
     - cron: '0 0 * * *'
   workflow_dispatch: # Allow manual trigger
 
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 jobs:
   sync:
     name: Sync with upstream dani-garcia/vaultwarden
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: write
+      issues: write
+    env:
+      BRANCH: sync-upstream
+      ISSUE_TITLE: "Sync upstream: merge conflicts"
+      GH_TOKEN: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Configure Git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Add upstream remote and fetch
-        run: |
-          git remote add upstream https://github.com/dani-garcia/vaultwarden.git
-          git fetch upstream main
+      - name: Fetch upstream
+        run: git fetch --no-tags https://github.com/dani-garcia/vaultwarden.git '+refs/heads/main:refs/remotes/upstream/main'
 
       - name: Check if sync is needed
         id: check
@@ -38,60 +58,100 @@ jobs:
             echo "Already up to date. No sync needed."
             echo "needed=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Upstream has new commits. Sync needed."
+            echo "Upstream has $(git rev-list --count HEAD..upstream/main) new commits. Sync needed."
             echo "needed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Create sync branch and merge
+      - name: Merge upstream into the sync branch
         if: steps.check.outputs.needed == 'true'
         id: merge
         run: |
-          BRANCH="sync-upstream-$(date +%Y%m%d)"
-          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
+          PR_NUMBER=$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number // empty')
+          echo "pr=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
 
-          git checkout -b "${BRANCH}"
-
-          if git merge upstream/main --no-edit; then
-            echo "Clean merge succeeded."
-            echo "merge_status=success" >> "$GITHUB_OUTPUT"
+          if [ -n "${PR_NUMBER}" ]; then
+            # Keep the open PR's branch (it may hold manual commits) and bring it up to date with main and upstream
+            git fetch origin "+refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}"
+            git checkout -B "${BRANCH}" "origin/${BRANCH}"
+            SOURCES="origin/main upstream/main"
+            echo "start=origin/${BRANCH}" >> "$GITHUB_OUTPUT"
           else
-            echo "Merge conflicts detected. Committing with conflict markers."
-            git add -A
-            git commit -m "chore: merge upstream/main (conflicts require manual resolution)"
-            echo "merge_status=conflict" >> "$GITHUB_OUTPUT"
+            git checkout -B "${BRANCH}" origin/main
+            SOURCES="upstream/main"
+            echo "start=origin/main" >> "$GITHUB_OUTPUT"
           fi
 
-          git push origin "${BRANCH}"
+          for SOURCE in ${SOURCES}; do
+            if ! git merge --no-edit "${SOURCE}"; then
+              git diff --name-only --diff-filter=U > /tmp/conflicts.txt
+              git merge --abort
+              echo "Merge of ${SOURCE} has conflicts:"
+              cat /tmp/conflicts.txt
+              echo "status=conflict" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
 
-      - name: Create Pull Request
-        if: steps.check.outputs.needed == 'true'
+          echo "status=clean" >> "$GITHUB_OUTPUT"
+
+      - name: Push and open or update the PR
+        if: steps.merge.outputs.status == 'clean'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCH: ${{ steps.merge.outputs.branch }}
-          MERGE_STATUS: ${{ steps.merge.outputs.merge_status }}
+          PR_NUMBER: ${{ steps.merge.outputs.pr }}
         run: |
-          if [ "${MERGE_STATUS}" = "conflict" ]; then
-            TITLE="⚠️ Sync upstream $(date +%Y-%m-%d) — conflicts detected"
-            BODY="## Automatic sync with upstream [dani-garcia/vaultwarden](https://github.com/dani-garcia/vaultwarden)
-
-          ⚠️ **Merge conflicts were detected.** Manual resolution is required before merging this PR.
-
-          1. Check out the branch \`${BRANCH}\`
-          2. Resolve the conflict markers
-          3. Push the resolved commits
-          4. Approve and merge this PR"
+          if [ -n "${PR_NUMBER}" ]; then
+            git push origin "${BRANCH}"
+            echo "Updated PR #${PR_NUMBER}."
           else
-            TITLE="🔄 Sync upstream $(date +%Y-%m-%d) — clean merge"
-            BODY="## Automatic sync with upstream [dani-garcia/vaultwarden](https://github.com/dani-garcia/vaultwarden)
+            # No open PR, so the remote branch (if any) is stale and is rebuilt from main
+            git push --force origin "${BRANCH}"
+            gh pr create \
+              --base main \
+              --head "${BRANCH}" \
+              --title "Sync upstream $(date -u +%Y-%m-%d)" \
+              --body "Automatic merge of [dani-garcia/vaultwarden](https://github.com/dani-garcia/vaultwarden) \`main\`.
 
-          ✅ **Clean merge.** Review the changes and approve to update \`main\`.
-
-          Merging this PR will automatically trigger a new Docker image build."
+          Review the changes and merge to update \`main\`. The image is built after the \"Build\" workflow passes on \`main\`."
           fi
 
-          gh pr create \
-            --title "${TITLE}" \
-            --body "${BODY}" \
-            --base main \
-            --head "${BRANCH}" \
-            || echo "PR already exists for branch ${BRANCH}, skipping creation."
+          ISSUE_NUMBER=$(gh issue list --state open --search "\"${ISSUE_TITLE}\" in:title" --json number,title \
+            --jq "map(select(.title == \"${ISSUE_TITLE}\")) | .[0].number // empty")
+          if [ -n "${ISSUE_NUMBER}" ]; then
+            gh issue close "${ISSUE_NUMBER}" --comment "Upstream now merges cleanly into the \`${BRANCH}\` branch."
+          fi
+
+      - name: Report conflicts in an issue
+        if: steps.merge.outputs.status == 'conflict'
+        env:
+          START: ${{ steps.merge.outputs.start }}
+        run: |
+          {
+            echo "Merging [dani-garcia/vaultwarden](https://github.com/dani-garcia/vaultwarden) \`main\` has conflicts in:"
+            echo
+            # shellcheck disable=SC2016 # the backticks are Markdown, not command substitution
+            sed 's/.*/- `&`/' /tmp/conflicts.txt
+            echo
+            echo "Upstream commit: \`$(git rev-parse upstream/main)\`. Checked on $(date -u +%Y-%m-%d)."
+            echo
+            echo "Resolve locally and open a PR from \`${BRANCH}\`:"
+            echo
+            echo '```sh'
+            echo "git fetch origin"
+            echo "git fetch upstream"
+            echo "git switch -C ${BRANCH} ${START}"
+            [ "${START}" = "origin/main" ] || echo "git merge origin/main"
+            echo "git merge upstream/main"
+            echo "# resolve the conflicts, then"
+            echo "git commit"
+            echo "git push -u origin ${BRANCH}"
+            echo '```'
+          } > /tmp/issue.md
+
+          ISSUE_NUMBER=$(gh issue list --state open --search "\"${ISSUE_TITLE}\" in:title" --json number,title \
+            --jq "map(select(.title == \"${ISSUE_TITLE}\")) | .[0].number // empty")
+          if [ -n "${ISSUE_NUMBER}" ]; then
+            gh issue edit "${ISSUE_NUMBER}" --body-file /tmp/issue.md
+            echo "Updated issue #${ISSUE_NUMBER}."
+          else
+            gh issue create --title "${ISSUE_TITLE}" --body-file /tmp/issue.md
+          fi
