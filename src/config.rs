@@ -1587,6 +1587,7 @@ pub const SUPPORTED_FEATURE_FLAGS: &[&str] = &[
     "enable-basic-auth-response",
     "fill-assist-targeting-rules",
     "ssh-agent-v2",
+    "ssh-ecdsa",
     "windows-desktop-autotype",
     "windows-desktop-autotype-ga",
     // Key Management Team
